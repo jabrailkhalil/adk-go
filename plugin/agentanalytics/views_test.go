@@ -4147,7 +4147,8 @@ func TestCreateEvalViews_ConfigValidation(t *testing.T) {
 		cfg.CreateEvalViews = true
 		cfg.EventAllowlist = []string{EventUserMessageReceived, EventAgentResponse}
 		_, err := NewBigQueryAgentAnalyticsPluginWithClients(ctx, cfg, nil, nil)
-		if err == nil || !strings.Contains(err.Error(), "CreateEvalViews cannot be used unless EventAllowlist includes all required events; missing:") || !strings.Contains(err.Error(), EventToolStarting) {
+		if err == nil || !strings.Contains(err.Error(), "CreateEvalViews cannot be used unless EventAllowlist includes all required events; missing:") ||
+			!strings.Contains(err.Error(), EventToolStarting) || !strings.Contains(err.Error(), EventToolError) {
 			t.Errorf("partial EventAllowlist error = %v, want missing required events error", err)
 		}
 
@@ -4164,6 +4165,7 @@ func TestCreateEvalViews_ConfigValidation(t *testing.T) {
 			EventInvocationCompleted,
 			EventLLMRequest,
 			EventToolCompleted,
+			EventToolError,
 			EventToolStarting,
 			EventUserMessageReceived,
 		}
@@ -6719,6 +6721,80 @@ func TestEvalViews_SemanticExecution(t *testing.T) {
 		if emptyTurn.ToolCallCount != 3 || emptyTurn.HasToolLoop {
 			t.Errorf("empty-event_id turn = (tool_call_count=%d, has_tool_loop=%v), want (3, false)",
 				emptyTurn.ToolCallCount, emptyTurn.HasToolLoop)
+		}
+	})
+
+	t.Run("tool_errors_in_trajectory", func(t *testing.T) {
+		row := func(second int64, id, kind, content string) map[string]any {
+			return map[string]any{
+				"session_id": "s", "invocation_id": "i", "user_id": "u", "agent": "helper",
+				"timestamp": time.Unix(second, 0), "event_id": id, "event_type": kind, "content": content,
+			}
+		}
+		for _, tc := range []struct {
+			name    string
+			message any
+			want    string
+		}{
+			{"retry", "timeout", "timeout"},
+			{"empty", "", "Tool execution failed"},
+			{"null", nil, "Tool execution failed"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				failed := row(2, "z-error", EventToolError, `{"tool":"lookup","args":{"sku":1}}`)
+				failed["error_message"] = tc.message
+				rows := []map[string]any{
+					row(0, "question", EventUserMessageReceived, `{"text_summary":"Price?"}`),
+					row(1, "first", EventToolStarting, `{"tool":"lookup","args":{"sku":1}}`),
+					failed,
+					// At the same timestamp the response must follow the error, even with an earlier ID.
+					row(2, "a-retry", EventAgentResponse, `{"response":"Retrying."}`),
+					row(3, "second", EventToolStarting, `{"tool":"lookup","args":{"sku":1}}`),
+					row(4, "result", EventToolCompleted, `{"tool":"lookup","result":{"price":5}}`),
+					row(5, "answer", EventAgentResponse, `{"response":"Five."}`),
+					row(6, "end", EventInvocationCompleted, `{}`),
+				}
+				// Unnamed and framework errors count, but never become function responses.
+				ignored := []string{
+					`{}`, `{"tool":""}`, `{"tool":"transfer_to_agent"}`, `{"tool":"adk_request_input"}`,
+					`{"tool":"adk_request_confirmation"}`, `{"tool":"adk_request_credential"}`,
+				}
+				for i, content := range ignored {
+					rows = append(rows, row(2, fmt.Sprintf("ignored-%d", i), EventToolError, content))
+				}
+				var want []any
+				if err := json.Unmarshal([]byte(fmt.Sprintf(`[
+					{"role":"user","parts":[{"text":"Price?"}]},
+					{"role":"model","parts":[{"function_call":{"name":"lookup","args":{"sku":1}}}]},
+					{"role":"user","parts":[{"function_response":{"name":"lookup","response":{"error":%q}}}]},
+					{"role":"model","parts":[{"text":"Retrying."}]},
+					{"role":"model","parts":[{"function_call":{"name":"lookup","args":{"sku":1}}}]},
+					{"role":"user","parts":[{"function_response":{"name":"lookup","response":{"price":5}}}]},
+					{"role":"model","parts":[{"text":"Five."}]}
+				]`, tc.want)), &want); err != nil {
+					t.Fatal(err)
+				}
+				for _, def := range defaultDefs {
+					got := executeEvalViewSQL(t, def.Query, rows)
+					if len(got) != 1 || got[0].ToolErrorCount != int64(1+len(ignored)) {
+						t.Fatalf("%s: want one row counting every tool error, got %+v", def.Name, got)
+					}
+					turns, _ := got[0].Trace["turns"].([]any)
+					if len(turns) != 1 {
+						t.Fatalf("%s: got %d turns, want 1", def.Name, len(turns))
+					}
+					turn, _ := turns[0].(map[string]any)
+					events, _ := turn["events"].([]any)
+					var contents []any
+					for _, e := range events {
+						event, _ := e.(map[string]any)
+						contents = append(contents, event["content"])
+					}
+					if diff := cmp.Diff(want, contents); diff != "" {
+						t.Errorf("%s tool error trajectory mismatch (-want +got):\n%s", def.Name, diff)
+					}
+				}
+			})
 		}
 	})
 
