@@ -1,0 +1,172 @@
+name: Check tool failures in evaluation traces
+on:
+  push:
+    branches: [verify/trajectory-2385-config]
+permissions:
+  contents: read
+env:
+  BASE: 6dcedbeb8facb766c6a9cd5a6a3ba753332dab57
+  TREE: 65739cf8cd1cfb7a48fc4d16375e9b5e0d88181b
+  OTEL_SDK_DISABLED: 'true'
+jobs:
+  module:
+    if: github.repository == 'jabrailkhalil/adk-go'
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [plugin/agentanalytics, '.']
+    name: ${{ matrix.module }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 8
+          persist-credentials: false
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Verify the source tree and initialize both modules
+        id: workspace
+        run: |
+          git rm .github/workflows/trajectory.yml
+          git merge-base --is-ancestor "$BASE" HEAD
+          test "$(git write-tree)" = "$TREE"
+          git diff "$BASE" --check
+          git diff "$BASE" --stat
+          go version
+          go work init && go work use -r .
+          go work edit -json
+          python3 --version
+      - name: Require each regression to fail on main
+        if: matrix.module == 'plugin/agentanalytics'
+        run: |
+          path=plugin/agentanalytics/views.go
+          trap 'git restore --worktree -- "$path"' EXIT
+          git restore --source="$BASE" --worktree -- "$path"
+          rc=0
+          go test -mod=readonly -race -v -count=1 -run '^TestEvalViews_SemanticExecution$/^tool_errors_in_trajectory$' ./plugin/agentanalytics > ../baseline.log 2>&1 || rc=$?
+          tail -n 25 ../baseline.log
+          test "$rc" = 1
+          grep -F 'v_eval_session tool error trajectory mismatch' ../baseline.log
+          grep -F 'v_eval_turn tool error trajectory mismatch' ../baseline.log
+          for kind in retry null empty; do grep -F "FAIL: TestEvalViews_SemanticExecution/tool_errors_in_trajectory/$kind " ../baseline.log; done
+          rc=0
+          go test -mod=readonly -race -v -count=1 -run '^TestCreateEvalViews_ConfigValidation$/^rejects_partial_EventAllowlist' ./plugin/agentanalytics > ../old-config.log 2>&1 || rc=$?
+          test "$rc" = 1 || { tail ../old-config.log; exit 1; }
+          grep -F 'want missing TOOL_ERROR' ../old-config.log
+      - name: Check both views, filters and truncation
+        if: "!cancelled() && matrix.module == 'plugin/agentanalytics' && steps.workspace.outcome == 'success'"
+        id: focused
+        run: |
+          set -o pipefail
+          git diff --exit-code
+          go test -mod=readonly -race -count=1 -v -run '^TestCreateEvalViews_ConfigValidation$' ./plugin/agentanalytics
+          go test -mod=readonly -race -v -count=1 -run '^TestEvalViews_SemanticExecution$/^(tool_errors_in_trajectory|truncation_only_counts_events_in_the_trace)$' ./plugin/agentanalytics | tee ../focused.log
+          for kind in retry null empty; do grep -F "PASS: TestEvalViews_SemanticExecution/tool_errors_in_trajectory/$kind " ../focused.log; done
+          grep -F "PASS: TestEvalViews_SemanticExecution/truncation_only_counts_events_in_the_trace/TOOL_ERROR " ../focused.log
+      - name: Tidy and build
+        if: "!cancelled() && steps.workspace.outcome == 'success'"
+        working-directory: ${{ matrix.module }}
+        run: |
+          git diff --exit-code
+          go mod tidy -diff
+          go build -mod=readonly ./...
+      - name: All module tests under the race detector
+        if: "!cancelled() && steps.workspace.outcome == 'success'"
+        working-directory: ${{ matrix.module }}
+        run: |
+          rc=0
+          go test -race -mod=readonly -json -count=1 -shuffle=on ./... > "$RUNNER_TEMP/results.jsonl" || rc=$?
+          python3 - <<'PY'
+          import collections, json, os
+          tally=collections.Counter()
+          tail=collections.defaultdict(lambda: collections.deque(maxlen=10))
+          for line in open(os.environ['RUNNER_TEMP']+'/results.jsonl'):
+              e=json.loads(line)
+              pkg=e.get('Package')
+              act=e.get('Action')
+              if act=="output":
+                  tail[pkg].append(e.get("Output",""))
+              if act=='skip' and 'Test' in e:
+                  print('Skipped test',pkg,e['Test'])
+              if act in ("pass","fail","skip"):
+                  tally[('test' if 'Test' in e else 'pkg')+' '+act]+=1
+                  if act=='fail':
+                      print("FAIL",pkg,e.get("Test"),"".join(tail[pkg])[-1200:])
+          print("Module result",dict(tally))
+          assert tally['test pass'] and not tally['test fail'] and not tally['pkg fail']
+          PY
+          test "$rc" = 0
+      - name: Lint and formatting
+        if: "!cancelled() && steps.workspace.outcome == 'success'"
+        working-directory: ${{ matrix.module }}
+        run: |
+          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
+          golangci-lint fmt --diff
+          golangci-lint run
+          git diff --exit-code
+          test "$(git write-tree)" = "$TREE"
+  mutations:
+    if: github.repository == 'jabrailkhalil/adk-go'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 8
+          persist-credentials: false
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Verify the source tree and initialize both modules
+        id: workspace
+        run: |
+          git rm .github/workflows/trajectory.yml
+          git merge-base --is-ancestor "$BASE" HEAD
+          test "$(git write-tree)" = "$TREE"
+          git diff "$BASE" --check
+          git diff "$BASE" --stat
+          go version
+          go work init && go work use -r .
+          go work edit -json
+          python3 --version
+      - name: Test individual guards and ordering
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess as sp
+          path=Path("plugin/agentanalytics/views.go")
+          s=path.read_text()
+          order="            'TOOL_ERROR',\n"
+          changes={
+            "author": ("ELSE author\n      END AS event_author", "WHEN 'TOOL_ERROR' THEN 'user' ELSE author\n      END AS event_author"),
+            "late": (order, ""),
+            "early": (order, ""),
+            "missing": ("NULLIF(tool_name, '') IS NOT NULL", "(tool_name != '' OR tool_name IS NULL)"),
+            "blank": ("NULLIF(tool_name, '') IS NOT NULL", "tool_name IS NOT NULL"),
+            "framework": ("'transfer_to_agent',\n              'adk_request_credential'", "'other',\n              'adk_request_credential'"),
+            "result": ("WHEN event_type = 'TOOL_ERROR' THEN JSON_OBJECT(", "WHEN FALSE THEN JSON_OBJECT("),
+            "fallback": ("NULLIF(error_message, '')", "error_message"),
+            "null": ("COALESCE(NULLIF(error_message, ''), 'Tool execution failed')", "IF(error_message = '', 'Tool execution failed', error_message)"),
+            "count": ("COUNTIF(is_tool_call) AS tool_call_count", "COUNTIF(is_tool_call OR event_type = 'TOOL_ERROR') AS tool_call_count"),
+          }
+          for which,(old,new) in changes.items():
+              assert s.count(old)==1,old
+              source=s.replace(old,new)
+              if which=="early":
+                  first="            'TOOL_STARTING',\n"
+                  assert s.count(first)==1
+                  source=source.replace(first,first+order,1)
+              try:
+                  path.write_text(source)
+                  test=sp.run(["go","test","-mod=readonly","-race","-count=1","-v","-run","^TestEvalViews_SemanticExecution$/^tool_errors_in_trajectory$", "./plugin/agentanalytics"],capture_output=True,text=True)
+                  assert test.returncode==1 and ('tool error trajectory mismatch' in test.stdout or 'calls and 7 errors' in test.stdout or 'failed response lost its author' in test.stdout), (which,test.stdout[-1000:],test.stderr[-500:])
+                  print("Detected mutation",which,flush=True)
+              finally:
+                  path.write_text(s)
+          PY
+          git diff --exit-code
+          test "$(git write-tree)" = "$TREE"
