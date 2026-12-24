@@ -358,7 +358,7 @@ func viewDefinitionsWithDenied(projectID, datasetID, tableName, viewPrefix strin
 	return defs, nil
 }
 
-// evalViewRequiredEvents lists the event types required to reconstruct
+// evalViewRequiredEvents lists the 15 event types required to reconstruct
 // AgentData evaluation trajectories and turn completion/pause state in the
 // evaluation views, in sorted order matching _EVAL_VIEW_REQUIRED_EVENTS in
 // adk-python.
@@ -375,7 +375,6 @@ var evalViewRequiredEvents = []string{
 	EventInvocationCompleted,
 	EventLLMRequest,
 	EventToolCompleted,
-	EventToolError,
 	EventToolPaused,
 	EventToolStarting,
 	EventUserMessageReceived,
