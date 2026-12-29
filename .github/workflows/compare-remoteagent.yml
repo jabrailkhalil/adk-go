@@ -1,0 +1,24 @@
+name: Compare the interrupted task test on unmodified main
+on:
+  push:
+    branches: [verify/2385-main-remoteagent-0397498]
+permissions:
+  contents: read
+jobs:
+  control:
+    runs-on: ubuntu-24.04
+    if: github.repository == 'jabrailkhalil/adk-go'
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: 03974982c8368cae64bb7a4db447c05d4a958be6
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: |
+          test "$(git rev-parse HEAD)" = "03974982c8368cae64bb7a4db447c05d4a958be6"
+          go work init && go work use -r .
+          go test -race -v -count=50 -shuffle=on -mod=readonly -run '^TestRemoteAgent_InterruptedTaskCleanup$' ./agent/remoteagent/v2
