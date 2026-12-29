@@ -1,0 +1,179 @@
+name: Check tool counts in session and turn reports
+on:
+  push:
+    branches: [verify/2385-hitl-a77e084cf]
+permissions:
+  contents: read
+env:
+  BASE: 03974982c8368cae64bb7a4db447c05d4a958be6
+  TREE: a0af9019ec64154fb01f0e1109a883e4bc9afc44
+  OTEL_SDK_DISABLED: 'true'
+jobs:
+  module:
+    if: github.repository == 'jabrailkhalil/adk-go'
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [plugin/agentanalytics, '.']
+    name: ${{ matrix.module }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 16
+          persist-credentials: false
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Verify the source tree and initialize both modules
+        id: workspace
+        run: |
+          git rm .github/workflows/tool-counts.yml
+          git merge-base --is-ancestor "$BASE" HEAD
+          test "$(git write-tree)" = "$TREE"
+          git diff "$BASE" --check
+          git diff "$BASE" --stat
+          go version
+          go work init && go work use -r .
+          go work edit -json
+          python3 --version
+      - name: Compare both views with the exact base
+        if: matrix.module == 'plugin/agentanalytics'
+        run: |
+          path=plugin/agentanalytics/views.go
+          trap 'git restore --worktree -- "$path"' EXIT
+          git restore --source="$BASE" --worktree -- "$path"
+          rc=0
+          go test -mod=readonly -race -v -count=1 -run '^TestEvalViews_SemanticExecution$/^hitl_requests_are_not_tool_calls$' ./plugin/agentanalytics > ../baseline.log 2>&1 || rc=$?
+          cat ../baseline.log
+          test "$rc" = 1
+          for view in v_eval_session v_eval_turn; do
+            grep -F "$view tool metrics = (6, 3, true), want (1, 1, false)" ../baseline.log
+            grep -F "$view should report only the custom tool, got 4 distinct tools" ../baseline.log
+          done
+      - name: Reproduce the review case on the previous PR revision
+        if: "!cancelled() && matrix.module == 'plugin/agentanalytics' && steps.workspace.outcome == 'success'"
+        run: |
+          path=plugin/agentanalytics/views.go
+          trap 'git restore --worktree -- "$path"' EXIT
+          git restore --source=387eb6fe3df7c21e1d2598d3c080973a252da0d1 --worktree -- "$path"
+          rc=0
+          go test -mod=readonly -race -v -count=1 -run '^TestEvalViews_SemanticExecution$/^hitl_requests_are_not_tool_calls$' ./plugin/agentanalytics > ../review.log 2>&1 || rc=$?
+          cat ../review.log
+          test "$rc" = 1
+          for view in v_eval_session v_eval_turn; do
+            test "$(grep -Fc "$view tool metrics = (3, 3, true), want (3, 1, false)" ../review.log)" = 3
+            grep -F "$view got 6 tool errors and 0 distinct tools, want 2 and 0" ../review.log
+          done
+      - name: Check both views and all SQL snapshots
+        if: "!cancelled() && matrix.module == 'plugin/agentanalytics' && steps.workspace.outcome == 'success'"
+        run: |
+          set -o pipefail
+          git diff --exit-code
+          go test -mod=readonly -race -v -count=1 -run '^Test(EvalViews_SemanticExecution|EvalViewDefinitions_ColumnsAndSQLStructure|EvalViewDefinitions_PayloadColumnDenylistProjection|ViewAndEvalViewDefinitions_TableNameUnicodeAndControlChars)$' ./plugin/agentanalytics | tee ../focused.log
+          grep -F "PASS: TestEvalViews_SemanticExecution/hitl_requests_are_not_tool_calls " ../focused.log
+      - name: Tidy and build
+        if: "!cancelled() && steps.workspace.outcome == 'success'"
+        working-directory: ${{ matrix.module }}
+        run: |
+          git diff --exit-code
+          go mod tidy -diff
+          go build -mod=readonly ./...
+      - name: All module tests under the race detector
+        if: "!cancelled() && steps.workspace.outcome == 'success'"
+        working-directory: ${{ matrix.module }}
+        run: |
+          rc=0
+          go test -race -mod=readonly -json -count=1 -shuffle=on ./... > "$RUNNER_TEMP/results.jsonl" || rc=$?
+          python3 - <<'PY'
+          import collections, json, os
+          tally=collections.Counter()
+          tail=collections.defaultdict(lambda: collections.deque(maxlen=10))
+          for line in open(os.environ['RUNNER_TEMP']+'/results.jsonl'):
+              e=json.loads(line)
+              pkg=e.get('Package')
+              act=e.get('Action')
+              if act=="output":
+                  tail[pkg].append(e.get("Output",""))
+              if act=='skip' and 'Test' in e:
+                  print('Skipped test',pkg,e['Test'])
+              if act in ("pass","fail","skip"):
+                  tally[('test' if 'Test' in e else 'pkg')+' '+act]+=1
+                  if act=='fail':
+                      print("FAIL",pkg,e.get("Test"),"".join(tail[pkg])[-1200:])
+          print("Module result",dict(tally))
+          assert tally['test pass'] and not tally['test fail'] and not tally['pkg fail']
+          PY
+          test "$rc" = 0
+      - name: Lint and formatting
+        if: "!cancelled() && steps.workspace.outcome == 'success'"
+        working-directory: ${{ matrix.module }}
+        run: |
+          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
+          golangci-lint fmt --diff
+          golangci-lint run
+          git diff --exit-code
+          test "$(git write-tree)" = "$TREE"
+  mutations:
+    if: github.repository == 'jabrailkhalil/adk-go'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 16
+          persist-credentials: false
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Verify the source tree and initialize both modules
+        id: workspace
+        run: |
+          git rm .github/workflows/tool-counts.yml
+          git merge-base --is-ancestor "$BASE" HEAD
+          test "$(git write-tree)" = "$TREE"
+          git diff "$BASE" --check
+          git diff "$BASE" --stat
+          go version
+          go work init && go work use -r .
+          go work edit -json
+          python3 --version
+      - name: Check each exclusion, trace, prefix and loop guard
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess as sp
+          path=Path("plugin/agentanalytics/views.go")
+          s=path.read_text()
+          changes={}
+          def mutate(which,a,b):
+              assert s.count(a)==1,(which,s.count(a))
+              changes[which]=s.replace(a,b)
+          for name in ('transfer_to_agent','adk_request_confirmation','adk_request_credential','adk_request_input'):
+              mutate(name,"        '"+name+"'","        'different_name'")
+          for kind in ('HITL_CONFIRMATION_REQUEST','HITL_CREDENTIAL_REQUEST','HITL_INPUT_REQUEST'):
+              mutate(kind,"'"+kind+"'","'OTHER_REQUEST'")
+          mutate('prefix', "AND NOT is_framework_tool) AS is_tool_call", "AND COALESCE(tool_name, '') NOT LIKE 'adk_request_%' AND NOT is_framework_tool) AS is_tool_call")
+          mutate('loop', "COALESCE(MAX(tool_call_run_length), 0) >= 3", "COALESCE(MAX(tool_call_run_length), 0) > 3")
+          mutate('missing', "COALESCE(JSON_VALUE(content, '$.tool'), '') IN (", "JSON_VALUE(content, '$.tool') IN (")
+          mutate('island', 'tool_args_json,\n          hitl_request_count', 'tool_args_json')
+          mutate('detect-starts', 'COUNTIF(is_hitl_request) OVER', "COUNTIF(is_hitl_request OR (event_type = 'TOOL_STARTING' AND is_framework_tool)) OVER")
+          mutate('exclude-errors',"event_type = 'TOOL_ERROR' AND NOT is_framework_tool", "event_type = 'TOOL_ERROR'")
+          mutate('exclude-starts',"event_type = 'TOOL_STARTING' AND NOT is_framework_tool", "event_type = 'TOOL_STARTING'")
+          mutate('exclude-completions', '            AND NOT is_framework_tool\n          )', "            AND (event_type = 'TOOL_COMPLETED' OR NOT is_framework_tool)\n          )")
+          mutate('trace',"WHEN is_tool_call OR is_hitl_request","WHEN is_tool_call")
+          for which,source in changes.items():
+              assert s!=source
+              try:
+                  path.write_text(source)
+                  test=sp.run(["go","test","-mod=readonly","-race","-count=1","-v","-run","^TestEvalViews_SemanticExecution$/^hitl_requests_are_not_tool_calls$", "./plugin/agentanalytics"],capture_output=True,text=True)
+                  assert test.returncode==1 and any(x in test.stdout for x in ('tool metrics =', 'trace events, want 4', 'tool errors and')), (which,test.stdout[-1000:],test.stderr[-500:])
+                  print("Detected mutation",which,flush=True)
+              finally:
+                  path.write_text(s)
+          PY
+          git diff --exit-code
+          test "$(git write-tree)" = "$TREE"
