@@ -1,0 +1,64 @@
+{
+  "retry": [
+    {"event_type":"USER_MESSAGE_RECEIVED","turn":0,"content":{"text_summary":"How much is A17?"}},
+    {"event_type":"TOOL_STARTING","turn":0,"content":{"tool":"price_lookup","args":{"item":"A17"}}},
+    {"event_type":"TOOL_ERROR","turn":0,"content":{"tool":"price_lookup","args":{"item":"A17"}},"error_message":"timeout"},
+    {"event_type":"TOOL_STARTING","turn":0,"content":{"tool":"price_lookup","args":{"item":"A17"}}},
+    {"event_type":"TOOL_COMPLETED","turn":0,"content":{"tool":"price_lookup","result":{"price":"$24"}}},
+    {"event_type":"AGENT_RESPONSE","turn":0,"content":{"response":"A17 costs $24."}},
+    {"event_type":"INVOCATION_COMPLETED","turn":0,"content":{}}
+  ],
+  "no_error": [
+    {"event_type":"USER_MESSAGE_RECEIVED","turn":0,"content":{"text_summary":"How much is A17?"}},
+    {"event_type":"TOOL_STARTING","turn":0,"content":{"tool":"price_lookup","args":{"item":"A17"}}},
+    {"event_type":"TOOL_STARTING","turn":0,"content":{"tool":"price_lookup","args":{"item":"A17"}}},
+    {"event_type":"TOOL_COMPLETED","turn":0,"content":{"tool":"price_lookup","result":{"price":"$24"}}},
+    {"event_type":"AGENT_RESPONSE","turn":0,"content":{"response":"A17 costs $24."}},
+    {"event_type":"INVOCATION_COMPLETED","turn":0,"content":{}}
+  ],
+  "approval": [
+    {"event_type":"USER_MESSAGE_RECEIVED","turn":0,"content":{"text_summary":"Check order A17 and ask for my approval."}},
+    {"event_type":"TOOL_STARTING","turn":0,"content":{"tool":"check_order","args":{"order":"A17"}}},
+    {"event_type":"TOOL_COMPLETED","turn":0,"content":{"tool":"check_order","result":{"status":"pending"}}},
+    {"event_type":"TOOL_STARTING","turn":0,"content":{"tool":"adk_request_confirmation","args":{"order":"A17"}}},
+    {"event_type":"HITL_CONFIRMATION_REQUEST","turn":0,"content":{"tool":"adk_request_confirmation","args":{"order":"A17"}}},
+    {"event_type":"INVOCATION_COMPLETED","turn":0,"content":{}},
+    {"event_type":"USER_MESSAGE_RECEIVED","turn":1,"content":{"text_summary":"Function response: adk_request_confirmation"}},
+    {"event_type":"HITL_CONFIRMATION_REQUEST_COMPLETED","turn":1,"content":{"tool":"adk_request_confirmation","result":{"confirmed":true}}},
+    {"event_type":"AGENT_RESPONSE","turn":1,"content":{"response":"Approval recorded."}},
+    {"event_type":"INVOCATION_COMPLETED","turn":1,"content":{}}
+  ],
+  "loop": [
+    {"event_type":"USER_MESSAGE_RECEIVED","turn":0,"content":{"text_summary":"Check order A17."}},
+    {"event_type":"TOOL_STARTING","turn":0,"content":{"tool":"check_order","args":{"order":"A17"}}},
+    {"event_type":"TOOL_COMPLETED","turn":0,"content":{"tool":"check_order","result":{"status":"pending"}}},
+    {"event_type":"TOOL_STARTING","turn":0,"content":{"tool":"check_order","args":{"order":"A17"}}},
+    {"event_type":"TOOL_COMPLETED","turn":0,"content":{"tool":"check_order","result":{"status":"pending"}}},
+    {"event_type":"TOOL_STARTING","turn":0,"content":{"tool":"check_order","args":{"order":"A17"}}},
+    {"event_type":"TOOL_COMPLETED","turn":0,"content":{"tool":"check_order","result":{"status":"pending"}}},
+    {"event_type":"AGENT_RESPONSE","turn":0,"content":{"response":"A17 is pending."}},
+    {"event_type":"INVOCATION_COMPLETED","turn":0,"content":{}}
+  ],
+  "truncated": [
+    {"event_type":"USER_MESSAGE_RECEIVED","turn":0,"content":{"text_summary":"How much is A17?"}},
+    {"event_type":"TOOL_STARTING","turn":0,"content":{"tool":"price_lookup","args":{"item":"A17"}}},
+    {"event_type":"TOOL_COMPLETED","turn":0,"content":{"tool":"price_lookup","result":{"price":"$24"}},"is_truncated":true},
+    {"event_type":"AGENT_RESPONSE","turn":0,"content":{"response":"A17 costs $24."}},
+    {"event_type":"INVOCATION_COMPLETED","turn":0,"content":{}},
+    {"event_type":"USER_MESSAGE_RECEIVED","turn":1,"content":{"text_summary":"Under $30?"}},
+    {"event_type":"LLM_REQUEST","turn":1,"is_truncated":true,"content":{"history":"[earlier messages omitted]"}},
+    {"event_type":"AGENT_RESPONSE","turn":1,"content":{"response":"Yes, $24 is under $30."}},
+    {"event_type":"INVOCATION_COMPLETED","turn":1,"content":{}}
+  ],
+  "history": [
+    {"event_type":"USER_MESSAGE_RECEIVED","turn":0,"content":{"text_summary":"How much is A17?"}},
+    {"event_type":"TOOL_STARTING","turn":0,"content":{"tool":"price_lookup","args":{"item":"A17"}}},
+    {"event_type":"TOOL_COMPLETED","turn":0,"content":{"tool":"price_lookup","result":{"price":"$24"}}},
+    {"event_type":"AGENT_RESPONSE","turn":0,"content":{"response":"A17 costs $24."}},
+    {"event_type":"INVOCATION_COMPLETED","turn":0,"content":{}},
+    {"event_type":"USER_MESSAGE_RECEIVED","turn":1,"content":{"text_summary":"Under $30?"}},
+    {"event_type":"LLM_REQUEST","turn":1,"is_truncated":true,"content":{"history":"[earlier messages omitted]"}},
+    {"event_type":"AGENT_RESPONSE","turn":1,"content":{"response":"Yes, $24 is under $30."}},
+    {"event_type":"INVOCATION_COMPLETED","turn":1,"content":{}}
+  ]
+}

@@ -1,0 +1,63 @@
+name: Verify three evaluation scenarios against ADK Go
+on:
+  push:
+    branches: [verify/trace-lab-2385]
+    paths: ['harness/**', '.github/workflows/trace-lab.yml']
+permissions:
+  contents: read
+env:
+  ADK_REV: ca97e7d96849d76ee5459cce69d433e7a9f75e51
+  OTEL_SDK_DISABLED: 'true'
+jobs:
+  lab:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    if: github.repository == 'jabrailkhalil/adk-go'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          path: lab
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: google/adk-go
+          ref: ${{ env.ADK_REV }}
+          persist-credentials: false
+          path: sdk
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
+        with:
+          go-version-file: sdk/go.mod
+          cache-dependency-path: |
+            sdk/go.sum
+            sdk/plugin/agentanalytics/go.sum
+      - name: Prepare a disposable workspace
+        working-directory: sdk
+        run: |
+          test "$(git rev-parse HEAD)" = "$ADK_REV"
+          go version
+          python3 -c 'import sqlite3; print(sqlite3.sqlite_version)'
+          go work init
+          go work use -r .
+          go work edit -json
+          cp ../lab/harness/lab_test.go ../lab/harness/lab_fixtures.json plugin/agentanalytics/
+          gofmt -d plugin/agentanalytics/lab_test.go
+      - name: Export the six fixtures through the in-repo evaluation harness
+        working-directory: sdk
+        run: |
+          ADK_LAB_OUT="$RUNNER_TEMP/lab.json" go test -mod=readonly -v -count=1 -run '^TestADKTraceLab$' ./plugin/agentanalytics
+          test -s "$RUNNER_TEMP/lab.json"
+          python3 ../lab/harness/verify.py "$RUNNER_TEMP/lab.json"
+          sha256sum "$RUNNER_TEMP/lab.json"
+      - name: Reproduce output and run the upstream semantic checks
+        working-directory: sdk
+        run: |
+          ADK_LAB_OUT="$RUNNER_TEMP/repeat.json" go test -mod=readonly -count=1 -v -run '^(TestADKTraceLab|TestEvalViews_SemanticExecution)$' ./plugin/agentanalytics
+          cmp "$RUNNER_TEMP/lab.json" "$RUNNER_TEMP/repeat.json"
+          git diff --exit-code
+      - name: Keep the two view outputs and the source events
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: reference
+          path: ${{ runner.temp }}/lab.json
+          retention-days: 14
+          if-no-files-found: error
